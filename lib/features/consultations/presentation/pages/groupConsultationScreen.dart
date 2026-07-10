@@ -11,6 +11,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../../../../core/utils/doctor_image_utils.dart';
+import '../widgets/message_reactions_widget.dart';
 
 class GroupConsultationScreen extends StatefulWidget {
   const GroupConsultationScreen({super.key});
@@ -20,7 +21,7 @@ class GroupConsultationScreen extends StatefulWidget {
 }
 
 class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
-  static const bool _preferInlineAttachments = false;
+  static const bool _preferInlineAttachments = true;
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final FirebaseAuth _auth = FirebaseAuth.instance;
   final FirebaseStorage _storage = FirebaseStorage.instance;
@@ -101,7 +102,7 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
             return GestureDetector(
               onLongPress: () => _confirmHideMessage(doc.id),
               onDoubleTap: () => setState(() => _replyToMessage = message),
-              child: _buildMessageBubble(message, isMe, theme, isDarkMode),
+              child: _buildMessageBubble(doc.id, message, isMe, theme, isDarkMode),
             );
           },
         );
@@ -175,7 +176,7 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
 
 
 
-  Widget _buildMessageBubble(Map<String, dynamic> message, bool isMe, ThemeData them, bool isDarkMode) {
+  Widget _buildMessageBubble(String messageId, Map<String, dynamic> message, bool isMe, ThemeData them, bool isDarkMode) {
     return Align(
       alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
@@ -235,11 +236,11 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
                       padding: const EdgeInsets.only(bottom: 8.0),
                       child: isImage
                           ? GestureDetector(
-                        onTap: fileUrl.isNotEmpty
+                        onTap: (fileUrl.isNotEmpty || fileBase64.isNotEmpty)
                             ? () => Navigator.push(
                           context,
                           MaterialPageRoute(
-                            builder: (_) => ImagePreviewScreen(imageUrl: fileUrl),
+                            builder: (_) => ImagePreviewScreen(imageUrl: fileUrl, imageBase64: fileBase64),
                           ),
                         )
                             : null,
@@ -262,7 +263,7 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
                       )
                           : InkWell(
                         onTap: () => _openGroupFile(
-                          messageId: '${message['senderId'] ?? 'group'}_$index',
+                          messageId: '${messageId}_$index',
                           fileUrl: fileUrl,
                           fileBase64: fileBase64,
                           fileName: (file['fileName'] ?? 'ملف مرفق').toString(),
@@ -280,6 +281,14 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
                 ),
               if ((message['text'] ?? '').isNotEmpty) Text(message['text']),
               const SizedBox(height: 4),
+
+              const SizedBox(height: 6),
+              MessageReactionsWidget(
+                consultationId: 'group_consultations',
+                messageId: messageId,
+                rootCollection: 'group_consultations',
+                showAddButton: true,
+              ),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -354,6 +363,7 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
         files.add(uploadedFile);
       }
 
+      final firstFile = files.isNotEmpty ? files.first : null;
       final msg = {
         'text': _messageController.text.trim(),
         'senderId': user.uid,
@@ -361,6 +371,12 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
         'senderImage': photoURL,
         'timestamp': FieldValue.serverTimestamp(),
         'files': files,
+        'fileUrl': firstFile?['fileUrl'],
+        'fileBase64': firstFile?['fileBase64'],
+        'fileName': firstFile?['fileName'],
+        'type': firstFile?['fileType'] ?? 'text',
+        'status': 'sent',
+        'reactions': <String, dynamic>{},
         'replyTo': _replyToMessage,
       };
 
@@ -391,14 +407,16 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
     final ext = (file.extension ?? '').toLowerCase();
     final isImage = ext == 'jpg' || ext == 'jpeg' || ext == 'png' || ext == 'webp';
 
-    if (file.bytes == null) {
+    final bytes = file.bytes ??
+        (file.path != null ? await File(file.path!).readAsBytes() : null);
+    if (bytes == null || bytes.isEmpty) {
       throw Exception('الملف ${file.name} لا يحتوي بيانات');
     }
 
     if (_preferInlineAttachments || _cloudStorageBlocked) {
       return {
         'fileType': isImage ? 'image_inline' : 'file_inline',
-        'fileBase64': base64Encode(file.bytes!),
+        'fileBase64': base64Encode(bytes),
         'fileName': file.name,
       };
     }
@@ -407,7 +425,7 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
       final ref = _storage.ref().child(
         'group_files/${DateTime.now().millisecondsSinceEpoch}_${file.name}',
       );
-      await ref.putData(file.bytes!, SettableMetadata(contentType: _resolveContentType(ext, isImage)));
+      await ref.putData(bytes, SettableMetadata(contentType: _resolveContentType(ext, isImage)));
       final url = await ref.getDownloadURL();
       return {
         'fileUrl': url,
@@ -425,7 +443,7 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
       }
       return {
         'fileType': isImage ? 'image_inline' : 'file_inline',
-        'fileBase64': base64Encode(file.bytes!),
+        'fileBase64': base64Encode(bytes),
         'fileName': file.name,
       };
     }
@@ -575,7 +593,8 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
 
 class ImagePreviewScreen extends StatelessWidget {
   final String imageUrl;
-  const ImagePreviewScreen({super.key, required this.imageUrl});
+  final String imageBase64;
+  const ImagePreviewScreen({super.key, required this.imageUrl, this.imageBase64 = ''});
 
   @override
   Widget build(BuildContext context) {
@@ -587,7 +606,7 @@ class ImagePreviewScreen extends StatelessWidget {
       ),
       body: Center(
         child: InteractiveViewer(
-          child: Image.network(imageUrl),
+          child: imageUrl.isNotEmpty ? Image.network(imageUrl) : Image.memory(base64Decode(imageBase64)),
         ),
       ),
     );

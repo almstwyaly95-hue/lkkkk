@@ -9,6 +9,7 @@ class MessageReactionsWidget extends StatefulWidget {
   final String messageId;
   final VoidCallback? onReactionAdded;
   final bool showAddButton;
+  final String rootCollection;
 
   const MessageReactionsWidget({
     Key? key,
@@ -16,6 +17,7 @@ class MessageReactionsWidget extends StatefulWidget {
     required this.messageId,
     this.onReactionAdded,
     this.showAddButton = true,
+    this.rootCollection = 'consultations',
   }) : super(key: key);
 
   @override
@@ -73,6 +75,7 @@ class _MessageReactionsWidgetState extends State<MessageReactionsWidget> {
         consultationId: widget.consultationId,
         messageId: widget.messageId,
         emoji: emoji,
+        rootCollection: widget.rootCollection,
       );
 
       widget.onReactionAdded?.call();
@@ -95,13 +98,13 @@ class _MessageReactionsWidgetState extends State<MessageReactionsWidget> {
       stream: MessageReactionsService.reactionsStream(
         consultationId: widget.consultationId,
         messageId: widget.messageId,
+        rootCollection: widget.rootCollection,
       ),
       builder: (context, snapshot) {
-        if (!snapshot.hasData || snapshot.data!.isEmpty) {
+        final reactions = snapshot.data ?? <MessageReaction>[];
+        if (reactions.isEmpty && !widget.showAddButton) {
           return const SizedBox.shrink();
         }
-
-        final reactions = snapshot.data!;
         final currentUserId = FirebaseAuth.instance.currentUser?.uid;
 
         return SingleChildScrollView(
