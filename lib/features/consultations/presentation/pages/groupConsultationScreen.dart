@@ -21,7 +21,8 @@ class GroupConsultationScreen extends StatefulWidget {
 }
 
 class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
-  static const bool _preferInlineAttachments = true;
+  static const bool _preferInlineAttachments = false;
+  static const int _maxInlineAttachmentBytes = 600 * 1024;
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final FirebaseAuth _auth = FirebaseAuth.instance;
   final FirebaseStorage _storage = FirebaseStorage.instance;
@@ -153,8 +154,12 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: isImage
-                    ? Image.memory(file.bytes!, fit: BoxFit.cover)
-                    : Center(child: Icon(Icons.insert_drive_file, size: 40)),
+                    ? (file.bytes != null
+                        ? Image.memory(file.bytes!, fit: BoxFit.cover)
+                        : file.path != null
+                            ? Image.file(File(file.path!), fit: BoxFit.cover)
+                            : const Center(child: Icon(Icons.image_not_supported, size: 40)))
+                    : const Center(child: Icon(Icons.insert_drive_file, size: 40)),
               ),
               Positioned(
                 top: 0,
@@ -223,11 +228,11 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
                   ),
                   child: Text("ردًا على: ${message['replyTo']['text'] ?? ''}"),
                 ),
-              if (message['files'] != null)
+              if (_messageFiles(message).isNotEmpty)
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  children: List.generate((message['files'] as List).length, (index) {
-                    final file = message['files'][index];
+                  children: List.generate(_messageFiles(message).length, (index) {
+                    final file = _messageFiles(message)[index];
                     final fileType = (file['fileType'] ?? '').toString();
                     final isImage = fileType == 'image' || fileType == 'image_inline';
                     final fileUrl = (file['fileUrl'] ?? '').toString();
@@ -308,6 +313,33 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
         ),
       ),
     );
+  }
+
+  List<Map<String, dynamic>> _messageFiles(Map<String, dynamic> message) {
+    final rawFiles = message['files'];
+    if (rawFiles is List && rawFiles.isNotEmpty) {
+      return rawFiles
+          .whereType<Map>()
+          .map((file) => Map<String, dynamic>.from(file))
+          .toList();
+    }
+
+    final type = (message['type'] ?? '').toString();
+    final fileUrl = (message['fileUrl'] ?? '').toString();
+    final fileBase64 = (message['fileBase64'] ?? '').toString();
+    final fileName = (message['fileName'] ?? '').toString();
+    if ((fileUrl.isEmpty && fileBase64.isEmpty) || fileName.isEmpty) {
+      return <Map<String, dynamic>>[];
+    }
+
+    return <Map<String, dynamic>>[
+      {
+        'fileType': type,
+        'fileUrl': fileUrl,
+        'fileBase64': fileBase64,
+        'fileName': fileName,
+      }
+    ];
   }
 
   Widget _buildMessageInput() {
@@ -403,8 +435,14 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
     }
   }
 
+  bool _canStoreInline(int byteLength) => byteLength <= _maxInlineAttachmentBytes;
+
+  String _groupAttachmentStoragePath(String fileName) {
+    return 'consultations/group_consultations/files/${DateTime.now().millisecondsSinceEpoch}_${_safeFileName(fileName)}';
+  }
+
   Future<Map<String, String>> _uploadGroupFileWithFallback(PlatformFile file) async {
-    final ext = (file.extension ?? '').toLowerCase();
+    final ext = (file.extension ?? file.name.split('.').last).toLowerCase();
     final isImage = ext == 'jpg' || ext == 'jpeg' || ext == 'png' || ext == 'webp';
 
     final bytes = file.bytes ??
@@ -413,7 +451,7 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
       throw Exception('الملف ${file.name} لا يحتوي بيانات');
     }
 
-    if (_preferInlineAttachments || _cloudStorageBlocked) {
+    Map<String, String> inlineAttachment() {
       return {
         'fileType': isImage ? 'image_inline' : 'file_inline',
         'fileBase64': base64Encode(bytes),
@@ -421,11 +459,18 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
       };
     }
 
+    if ((_preferInlineAttachments || _cloudStorageBlocked) && _canStoreInline(bytes.length)) {
+      return inlineAttachment();
+    }
+
     try {
-      final ref = _storage.ref().child(
-        'group_files/${DateTime.now().millisecondsSinceEpoch}_${file.name}',
-      );
-      await ref.putData(bytes, SettableMetadata(contentType: _resolveContentType(ext, isImage)));
+      final ref = _storage.ref().child(_groupAttachmentStoragePath(file.name));
+      final metadata = SettableMetadata(contentType: _resolveContentType(ext, isImage));
+      if (file.path != null) {
+        await ref.putFile(File(file.path!), metadata);
+      } else {
+        await ref.putData(bytes, metadata);
+      }
       final url = await ref.getDownloadURL();
       return {
         'fileUrl': url,
@@ -434,23 +479,26 @@ class _GroupConsultationScreenState extends State<GroupConsultationScreen> {
       };
     } catch (e) {
       final msg = e.toString().toLowerCase();
-      if (msg.contains('code\": 402') ||
+      final storageRestricted = msg.contains('code\": 402') ||
           msg.contains('httpresult: 402') ||
           msg.contains('-13000') ||
           msg.contains('spark pricing plan') ||
-          msg.contains('no longer supports')) {
+          msg.contains('no longer supports') ||
+          msg.contains('terminated the upload session');
+      if (storageRestricted) {
         _cloudStorageBlocked = true;
       }
-      return {
-        'fileType': isImage ? 'image_inline' : 'file_inline',
-        'fileBase64': base64Encode(bytes),
-        'fileName': file.name,
-      };
+
+      if (_canStoreInline(bytes.length)) {
+        return inlineAttachment();
+      }
+
+      throw Exception('تعذر رفع الملف إلى التخزين، والملف كبير جداً للإرسال داخل الرسالة');
     }
   }
 
   Future<void> _pickFiles() async {
-    final result = await FilePicker.platform.pickFiles(allowMultiple: true, withData: true);
+    final result = await FilePicker.platform.pickFiles(allowMultiple: false, withData: true);
     if (result != null) {
       setState(() => _selectedFiles = result.files);
     }
