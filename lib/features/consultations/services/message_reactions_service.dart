@@ -10,20 +10,37 @@ class MessageReactionsService {
   /// إضافة أو إزالة تفاعل على رسالة
   /// إذا كان المستخدم قد أضاف هذا التفاعل بالفعل، سيتم حذفه
   /// إذا أضاف emoji آخر، سيتم استبداله
+  static DocumentReference<Map<String, dynamic>> _messageRef({
+    required String consultationId,
+    required String messageId,
+    String rootCollection = 'consultations',
+  }) {
+    if (rootCollection == 'group_consultations') {
+      return _firestore.collection('group_consultations').doc(messageId);
+    }
+
+    return _firestore
+        .collection(rootCollection)
+        .doc(consultationId)
+        .collection('messages')
+        .doc(messageId);
+  }
+
   static Future<void> toggleReaction({
     required String consultationId,
     required String messageId,
     required String emoji,
+    String rootCollection = 'consultations',
   }) async {
     final user = _auth.currentUser;
     if (user == null) throw Exception('المستخدم غير مسجل دخول');
     if (!ReactionEmojis.isValid(emoji)) throw Exception('تفاعل غير صحيح');
 
-    final messageRef = _firestore
-        .collection('consultations')
-        .doc(consultationId)
-        .collection('messages')
-        .doc(messageId);
+    final messageRef = _messageRef(
+      consultationId: consultationId,
+      messageId: messageId,
+      rootCollection: rootCollection,
+    );
 
     await _firestore.runTransaction((transaction) async {
       final messageDoc = await transaction.get(messageRef);
@@ -84,13 +101,13 @@ class MessageReactionsService {
   static Stream<List<MessageReaction>> reactionsStream({
     required String consultationId,
     required String messageId,
+    String rootCollection = 'consultations',
   }) {
-    return _firestore
-        .collection('consultations')
-        .doc(consultationId)
-        .collection('messages')
-        .doc(messageId)
-        .snapshots()
+    return _messageRef(
+      consultationId: consultationId,
+      messageId: messageId,
+      rootCollection: rootCollection,
+    ).snapshots()
         .map((doc) {
       final data = doc.data();
       final reactions = data?['reactions'] as Map<String, dynamic>? ?? {};
@@ -105,14 +122,14 @@ class MessageReactionsService {
   static Future<List<MessageReaction>> getReactions({
     required String consultationId,
     required String messageId,
+    String rootCollection = 'consultations',
   }) async {
     try {
-      final messageDoc = await _firestore
-          .collection('consultations')
-          .doc(consultationId)
-          .collection('messages')
-          .doc(messageId)
-          .get();
+      final messageDoc = await _messageRef(
+        consultationId: consultationId,
+        messageId: messageId,
+        rootCollection: rootCollection,
+      ).get();
 
       if (!messageDoc.exists) {
         return [];
@@ -134,14 +151,14 @@ class MessageReactionsService {
   static Future<void> clearAllReactions({
     required String consultationId,
     required String messageId,
+    String rootCollection = 'consultations',
   }) async {
     try {
-      await _firestore
-          .collection('consultations')
-          .doc(consultationId)
-          .collection('messages')
-          .doc(messageId)
-          .update({'reactions': {}});
+      await _messageRef(
+        consultationId: consultationId,
+        messageId: messageId,
+        rootCollection: rootCollection,
+      ).update({'reactions': {}});
 
       print('✅ تم حذف جميع التفاعلات');
     } catch (e) {
@@ -154,6 +171,7 @@ class MessageReactionsService {
   static Future<String?> getUserReaction({
     required String consultationId,
     required String messageId,
+    String rootCollection = 'consultations',
   }) async {
     try {
       final user = _auth.currentUser;
@@ -162,6 +180,7 @@ class MessageReactionsService {
       final reactions = await getReactions(
         consultationId: consultationId,
         messageId: messageId,
+        rootCollection: rootCollection,
       );
 
       // البحث عن التفاعل الذي أضافه المستخدم
